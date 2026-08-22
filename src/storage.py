@@ -96,3 +96,4 @@ def append_ticket_log(entry: dict[str, Any]) -> None:
     rows = load_ticket_log()
     rows.append(entry)
     save_json_list(TICKET_LOG_PATH, rows)
+

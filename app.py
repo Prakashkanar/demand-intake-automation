@@ -12,18 +12,50 @@ if str(ROOT) not in sys.path:
 import pandas as pd
 import streamlit as st
 
-from src.jira_client import jira_configured
 from src.pipeline import (
     confirm_team,
     create_demand,
     generate_shortlist,
-    pipeline_status_counts,
     submit_to_jira,
 )
 from src.schema import Demand, PRIORITIES, ROLES
 from src.storage import load_demands, load_employees, load_ticket_log, parse_skills
 
 st.set_page_config(page_title="Demand Intake & Team Formation", layout="wide")
+st.set_option("client.toolbarMode", "viewer")
+st.markdown(
+    """
+    <style>
+      .stApp { background-color: #ffffff; }
+      [data-testid="stHeader"] { background: #ffffff; }
+      [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #e0f7ff 0%, #ffffff 100%);
+      }
+      [data-testid="stSidebar"] [data-testid="stRadio"] label {
+        color: #0369a1;
+      }
+      h1, h2, h3 { color: #0369a1 !important; }
+      .stButton > button[kind="primary"] {
+        background-color: #38bdf8;
+        border-color: #38bdf8;
+        color: #0c4a6e;
+        font-weight: 600;
+      }
+      .stButton > button[kind="primary"]:hover {
+        background-color: #7dd3fc;
+        border-color: #7dd3fc;
+        color: #0c4a6e;
+      }
+      [data-testid="stMetric"] {
+        background: #f0f9ff;
+        border: 1px solid #bae6fd;
+        border-radius: 12px;
+        padding: 0.75rem;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 def _reload_demand(demand_id: str) -> Demand | None:
@@ -38,25 +70,6 @@ def _skill_options() -> list[str]:
     for raw in load_employees()["skills"]:
         skills.update(parse_skills(str(raw)))
     return sorted(skills)
-
-
-def render_sidebar() -> None:
-    st.sidebar.title("Demand Intake")
-    st.sidebar.caption("Phase 1 coordinator tool")
-    if jira_configured():
-        st.sidebar.success("Jira: connected")
-    else:
-        st.sidebar.warning("Jira: demo mode (no API token). Tickets are simulated.")
-
-    counts = pipeline_status_counts(load_demands())
-    st.sidebar.markdown("**Pipeline**")
-    st.sidebar.write(
-        f"draft {counts.get('draft', 0)} · matched {counts.get('matched', 0)} · "
-        f"confirmed/team {counts.get('confirmed', 0) + counts.get('team_formed', 0)} · "
-        f"jira {counts.get('jira_created', 0)}"
-    )
-    st.sidebar.markdown("---")
-    st.sidebar.caption("Statuses are stored from day one so later automation can replace a step without a rewrite.")
 
 
 def page_new_demand() -> None:
@@ -96,13 +109,9 @@ def page_new_demand() -> None:
 def page_review() -> None:
     st.header("Review shortlist & confirm")
     demands = load_demands()
-    open_demands = [
-        d
-        for d in demands
-        if d.get("status") not in {"jira_created"}
-    ]
+    open_demands = [d for d in demands if d.get("status") not in {"jira_created"}]
     if not open_demands:
-        st.info("No open demands. Capture one on the Intake tab.")
+        st.info("No open demands. Capture one on Intake.")
         return
 
     labels = {
@@ -143,7 +152,7 @@ def page_review() -> None:
         "rationale",
     ]
     st.subheader("Ranked candidates")
-    st.caption("Matching is ranked, not auto-assigned. Confirm availability in person or by chat, then select below.")
+    st.caption("Matching is ranked, not auto-assigned. Confirm availability, then select below.")
     st.dataframe(short_df[display_cols], use_container_width=True, hide_index=True)
 
     options = [f"{row['employee_id']} — {row['name']}" for row in demand.shortlist]
@@ -205,11 +214,11 @@ def page_log() -> None:
 if "nav" not in st.session_state:
     st.session_state.nav = "Intake"
 
-render_sidebar()
 nav = st.sidebar.radio(
-    "Go to",
+    "Navigation",
     ["Intake", "Review & assign", "Employees", "Ticket log"],
     key="nav",
+    label_visibility="collapsed",
 )
 if nav == "Intake":
     page_new_demand()
