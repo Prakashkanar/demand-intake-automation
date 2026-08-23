@@ -98,11 +98,14 @@ def page_new_demand() -> None:
         return
 
     all_skills = list(required_skills) + parse_skills(extra_skills)
-    demand = create_demand(title, description, role, all_skills, priority)
-    demand = generate_shortlist(demand)
+    try:
+        demand = create_demand(title, description, role, all_skills, priority)
+        demand = generate_shortlist(demand)
+    except Exception as exc:
+        st.error(f"Could not save the demand. Check Snowflake settings in .env. {exc}")
+        return
     st.session_state["active_demand_id"] = demand.demand_id
-    st.session_state["nav"] = "Review & assign"
-    st.success(f"Created {demand.demand_id} and generated a ranked shortlist.")
+    st.session_state["next_nav"] = "Review & assign"
     st.rerun()
 
 
@@ -213,6 +216,8 @@ def page_log() -> None:
 
 if "nav" not in st.session_state:
     st.session_state.nav = "Intake"
+if "next_nav" in st.session_state:
+    st.session_state.nav = st.session_state.pop("next_nav")
 
 nav = st.sidebar.radio(
     "Navigation",

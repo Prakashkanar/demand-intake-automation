@@ -68,6 +68,10 @@ def save_json_list(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def load_demands() -> list[dict[str, Any]]:
+    from src.snowflake_store import fetch_demands, snowflake_configured
+
+    if snowflake_configured():
+        return fetch_demands()
     return load_json_list(DEMANDS_PATH)
 
 
@@ -76,16 +80,21 @@ def save_demands(rows: list[dict[str, Any]]) -> None:
 
 
 def upsert_demand(demand: dict[str, Any]) -> None:
-    rows = load_demands()
+    from src.snowflake_store import snowflake_configured, upsert_demand_row
+
+    local_rows = load_json_list(DEMANDS_PATH)
     found = False
-    for i, row in enumerate(rows):
+    for i, row in enumerate(local_rows):
         if row.get("demand_id") == demand["demand_id"]:
-            rows[i] = demand
+            local_rows[i] = demand
             found = True
             break
     if not found:
-        rows.append(demand)
-    save_demands(rows)
+        local_rows.append(demand)
+    save_demands(local_rows)
+
+    if snowflake_configured():
+        upsert_demand_row(demand)
 
 
 def load_ticket_log() -> list[dict[str, Any]]:
