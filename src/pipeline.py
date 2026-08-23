@@ -83,6 +83,18 @@ def confirm_team(demand: Demand, employee_ids: list[str], notes: str = "") -> De
         demand.status = DemandStatus.TEAM_FORMED.value
         demand.log("team_formed", f"{len(employee_ids)} assignee(s)")
     upsert_demand(demand.to_dict())
+    employees = load_employees()
+    assignees = snapshot_employees(employees, employee_ids)
+    from src.snowflake_store import replace_demand_assignments
+
+    replace_demand_assignments(
+        demand_id=demand.demand_id,
+        demand_title=demand.title,
+        notes=demand.confirmation_notes,
+        assigned_at=utc_now_iso(),
+        assignees=assignees,
+        jira_key=demand.jira_key,
+    )
     return demand
 
 
@@ -124,6 +136,10 @@ def submit_to_jira(demand: Demand) -> Demand:
     mode = "demo" if result.demo else "jira"
     demand.log("jira_created", f"{result.key} ({mode})")
     upsert_demand(demand.to_dict())
+
+    from src.snowflake_store import set_assignment_jira_key
+
+    set_assignment_jira_key(demand.demand_id, result.key)
 
     append_ticket_log(
         {

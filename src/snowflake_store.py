@@ -20,12 +20,16 @@ def snowflake_configured() -> bool:
     required = (
         "SNOWFLAKE_ACCOUNT",
         "SNOWFLAKE_USER",
-        "SNOWFLAKE_PASSWORD",
         "SNOWFLAKE_WAREHOUSE",
         "SNOWFLAKE_DATABASE",
         "SNOWFLAKE_SCHEMA",
     )
-    return all((os.getenv(k) or "").strip() for k in required)
+    if not all((os.getenv(k) or "").strip() for k in required):
+        return False
+    authenticator = (os.getenv("SNOWFLAKE_AUTHENTICATOR") or "snowflake").strip().lower()
+    if authenticator in {"externalbrowser", "oauth"}:
+        return True
+    return bool((os.getenv("SNOWFLAKE_PASSWORD") or "").strip())
 
 
 def _ident(name: str, label: str) -> str:
@@ -42,30 +46,61 @@ def _table_ref() -> str:
     return f"{database}.{schema}.{table}"
 
 
+def _employees_table_ref() -> str:
+    database = _ident(os.getenv("SNOWFLAKE_DATABASE", ""), "database")
+    schema = _ident(os.getenv("SNOWFLAKE_SCHEMA", "PUBLIC"), "schema")
+    table = _ident(os.getenv("SNOWFLAKE_EMPLOYEES_TABLE", "EMPLOYEE"), "employees table")
+    return f"{database}.{schema}.{table}"
+
+
+def _assignments_table_ref() -> str:
+    database = _ident(os.getenv("SNOWFLAKE_DATABASE", ""), "database")
+    schema = _ident(os.getenv("SNOWFLAKE_SCHEMA", "PUBLIC"), "schema")
+    table = _ident(os.getenv("SNOWFLAKE_ASSIGNMENTS_TABLE", "DEMAND_ASSIGNMENTS"), "assignments table")
+    return f"{database}.{schema}.{table}"
+
+
+def _lower_row(rec: dict[str, Any]) -> dict[str, Any]:
+    return {str(k).lower(): v for k, v in rec.items()}
+
+
+def _cell(row: dict[str, Any], *names: str, default: Any = "") -> Any:
+    for name in names:
+        if name.lower() in row and row[name.lower()] is not None:
+            return row[name.lower()]
+    return default
+
+
 def _connect():
     import snowflake.connector
     from snowflake.connector.errors import Error as SnowflakeError
 
+    authenticator = (os.getenv("SNOWFLAKE_AUTHENTICATOR") or "snowflake").strip()
     kwargs: dict[str, Any] = {
         "account": os.getenv("SNOWFLAKE_ACCOUNT", "").strip(),
         "user": os.getenv("SNOWFLAKE_USER", "").strip(),
-        "password": os.getenv("SNOWFLAKE_PASSWORD", "").strip(),
         "warehouse": os.getenv("SNOWFLAKE_WAREHOUSE", "").strip(),
         "database": os.getenv("SNOWFLAKE_DATABASE", "").strip(),
         "schema": os.getenv("SNOWFLAKE_SCHEMA", "PUBLIC").strip(),
-        "login_timeout": 30,
+        "login_timeout": 120,
+        "client_session_keep_alive": True,
     }
     role = (os.getenv("SNOWFLAKE_ROLE") or "").strip()
     if role:
         kwargs["role"] = role
+    if authenticator.lower() == "externalbrowser":
+        kwargs["authenticator"] = "externalbrowser"
+        kwargs["client_store_temporary_credential"] = True
+    else:
+        kwargs["password"] = os.getenv("SNOWFLAKE_PASSWORD", "").strip()
+        kwargs["authenticator"] = authenticator
     try:
         return snowflake.connector.connect(**kwargs)
     except SnowflakeError as exc:
         if "404" in str(exc) or "250001" in str(exc):
             raise RuntimeError(
-                "Snowflake login failed. SNOWFLAKE_ACCOUNT must be the full account "
-                "identifier from Snowsight (bottom-left → Copy account identifier), "
-                "for example ORGNAME-ACCOUNTNAME — not only CX52308."
+                "Snowflake login failed. SNOWFLAKE_ACCOUNT must be the full identifier "
+                "(example: KYHHJKU-CX52308), and the warehouse/database must exist."
             ) from exc
         raise
 
@@ -239,3 +274,143 @@ def fetch_demands() -> list[dict[str, Any]]:
                     }
                 )
     return rows
+
+
+def fetch_employees() -> list[dict[str, Any]]:
+    if not snowflake_configured():
+        return []
+    table = _employees_table_ref()
+    import snowflake.connector
+
+    rows: list[dict[str, Any]] = []
+    with _connect() as conn:
+        with conn.cursor(snowflake.connector.DictCursor) as cur:
+            cur.execute(f"SELECT * FROM {table}")
+            for rec in cur.fetchall() or []:
+                lower = _lower_row(rec)
+                allocation = _cell(lower, "allocation_pct", default=0)
+                try:
+                    allocation_pct = int(float(allocation))
+                except (TypeError, ValueError):
+                    allocation_pct = 0
+                rows.append(
+                    {
+                        "employee_id": str(_cell(lower, "employee_id") or ""),
+                        "name": str(_cell(lower, "name") or ""),
+                        "role": str(_cell(lower, "role") or ""),
+                        "skills": str(_cell(lower, "skills") or ""),
+                        "allocation_pct": allocation_pct,
+                        "availability": str(_cell(lower, "availability") or "available").lower(),
+                        "contact": str(_cell(lower, "contact") or ""),
+                        "jira_account_id": str(_cell(lower, "jira_account_id") or ""),
+                    }
+                )
+    return [row for row in rows if row["employee_id"]]
+
+
+def update_employees(rows: list[dict[str, Any]]) -> None:
+    if not snowflake_configured():
+        return
+    table = _employees_table_ref()
+    sql = f"""
+        UPDATE {table}
+        SET ALLOCATION_PCT = %s, AVAILABILITY = %s
+        WHERE EMPLOYEE_ID = %s
+    """
+    quoted_sql = f"""
+        UPDATE {table}
+        SET "allocation_pct" = %s, "availability" = %s
+        WHERE "employee_id" = %s
+    """
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            for row in rows:
+                params = (
+                    int(row.get("allocation_pct") or 0),
+                    str(row.get("availability") or "available"),
+                    str(row.get("employee_id") or ""),
+                )
+                try:
+                    cur.execute(sql, params)
+                except Exception:
+                    cur.execute(quoted_sql, params)
+        conn.commit()
+
+
+def ensure_assignments_table() -> None:
+    table = _assignments_table_ref()
+    ddl = f"""
+        CREATE TABLE IF NOT EXISTS {table} (
+            DEMAND_ID VARCHAR(32) NOT NULL,
+            EMPLOYEE_ID VARCHAR(32) NOT NULL,
+            EMPLOYEE_NAME VARCHAR(200),
+            EMPLOYEE_ROLE VARCHAR(120),
+            DEMAND_TITLE VARCHAR(500),
+            NOTES VARCHAR(16777216),
+            ASSIGNED_AT VARCHAR(40),
+            STATUS VARCHAR(40),
+            JIRA_KEY VARCHAR(80),
+            PRIMARY KEY (DEMAND_ID, EMPLOYEE_ID)
+        )
+    """
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(ddl)
+
+
+def replace_demand_assignments(
+    *,
+    demand_id: str,
+    demand_title: str,
+    notes: str,
+    assigned_at: str,
+    assignees: list[dict[str, Any]],
+    jira_key: str | None = None,
+) -> None:
+    if not snowflake_configured():
+        raise RuntimeError(
+            "Snowflake is not configured. Add SNOWFLAKE_* values to .env and restart Streamlit."
+        )
+    ensure_assignments_table()
+    table = _assignments_table_ref()
+    insert_sql = f"""
+        INSERT INTO {table} (
+            DEMAND_ID, EMPLOYEE_ID, EMPLOYEE_NAME, EMPLOYEE_ROLE,
+            DEMAND_TITLE, NOTES, ASSIGNED_AT, STATUS, JIRA_KEY
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"DELETE FROM {table} WHERE DEMAND_ID = %s", (demand_id,))
+            for person in assignees:
+                cur.execute(
+                    insert_sql,
+                    (
+                        demand_id,
+                        person.get("employee_id"),
+                        person.get("name"),
+                        person.get("role"),
+                        demand_title,
+                        notes or "",
+                        assigned_at,
+                        "assigned",
+                        jira_key,
+                    ),
+                )
+        conn.commit()
+
+
+def set_assignment_jira_key(demand_id: str, jira_key: str) -> None:
+    if not snowflake_configured():
+        return
+    ensure_assignments_table()
+    table = _assignments_table_ref()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE {table} SET JIRA_KEY = %s WHERE DEMAND_ID = %s",
+                (jira_key, demand_id),
+            )
+        conn.commit()
+
+

@@ -29,8 +29,19 @@ def _ensure_data_dir() -> None:
 
 
 def load_employees(path: Path | None = None) -> pd.DataFrame:
-    csv_path = path or EMPLOYEES_PATH
-    df = pd.read_csv(csv_path, dtype=str).fillna("")
+    from src.snowflake_store import fetch_employees, snowflake_configured
+
+    if snowflake_configured():
+        records = fetch_employees()
+        if not records:
+            raise RuntimeError(
+                "Snowflake is connected but the employee table is empty. "
+                "Check DEMAND_INTAKE.PUBLIC.EMPLOYEE, then restart the app."
+            )
+        df = pd.DataFrame(records)
+    else:
+        csv_path = path or EMPLOYEES_PATH
+        df = pd.read_csv(csv_path, dtype=str).fillna("")
     df["allocation_pct"] = pd.to_numeric(df["allocation_pct"], errors="coerce").fillna(0).astype(int)
     df["skills"] = df["skills"].astype(str)
     for col in EMPLOYEE_COLUMNS:
@@ -40,10 +51,14 @@ def load_employees(path: Path | None = None) -> pd.DataFrame:
 
 
 def save_employees(df: pd.DataFrame, path: Path | None = None) -> None:
+    from src.snowflake_store import snowflake_configured, update_employees
+
     csv_path = path or EMPLOYEES_PATH
     out = df.copy()
     out["allocation_pct"] = out["allocation_pct"].astype(int)
     out.to_csv(csv_path, index=False)
+    if snowflake_configured():
+        update_employees(out.to_dict(orient="records"))
 
 
 def parse_skills(raw: str) -> list[str]:
