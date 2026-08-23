@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 
-load_dotenv()
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env", override=True)
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -42,6 +44,7 @@ def _table_ref() -> str:
 
 def _connect():
     import snowflake.connector
+    from snowflake.connector.errors import Error as SnowflakeError
 
     kwargs: dict[str, Any] = {
         "account": os.getenv("SNOWFLAKE_ACCOUNT", "").strip(),
@@ -50,11 +53,21 @@ def _connect():
         "warehouse": os.getenv("SNOWFLAKE_WAREHOUSE", "").strip(),
         "database": os.getenv("SNOWFLAKE_DATABASE", "").strip(),
         "schema": os.getenv("SNOWFLAKE_SCHEMA", "PUBLIC").strip(),
+        "login_timeout": 30,
     }
     role = (os.getenv("SNOWFLAKE_ROLE") or "").strip()
     if role:
         kwargs["role"] = role
-    return snowflake.connector.connect(**kwargs)
+    try:
+        return snowflake.connector.connect(**kwargs)
+    except SnowflakeError as exc:
+        if "404" in str(exc) or "250001" in str(exc):
+            raise RuntimeError(
+                "Snowflake login failed. SNOWFLAKE_ACCOUNT must be the full account "
+                "identifier from Snowsight (bottom-left → Copy account identifier), "
+                "for example ORGNAME-ACCOUNTNAME — not only CX52308."
+            ) from exc
+        raise
 
 
 def _dumps(value: Any) -> str:
@@ -103,7 +116,10 @@ def ensure_demands_table() -> None:
 
 def upsert_demand_row(demand: dict[str, Any]) -> None:
     if not snowflake_configured():
-        return
+        raise RuntimeError(
+            "Snowflake is not configured. Add SNOWFLAKE_* values to the project .env file "
+            "and restart Streamlit."
+        )
     ensure_demands_table()
     table = _table_ref()
     sql = f"""

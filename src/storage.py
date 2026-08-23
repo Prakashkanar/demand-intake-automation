@@ -92,9 +92,7 @@ def upsert_demand(demand: dict[str, Any]) -> None:
     if not found:
         local_rows.append(demand)
     save_demands(local_rows)
-
-    if snowflake_configured():
-        upsert_demand_row(demand)
+    upsert_demand_row(demand)
 
 
 def load_ticket_log() -> list[dict[str, Any]]:
